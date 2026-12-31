@@ -1,6 +1,6 @@
 id = "capes"
 name = "Capes"
-version = "1.0.0"
+version = "1.0.1"
 description = """Exact 1:1 Rust translation of [Capes](https://github.com/CaelTheColher/Capes)
 (upstream Java, LGPL-2.1), by CaelTheColher. Carries the upstream license and credit.
 

@@ -292,6 +292,8 @@ pub struct PlayerHandler {
     pub has_animated_cape: bool,
     pub cape_type: Option<CapeType>,
     pub has_loaded_textures: bool,
+    pub provider_attempts: u8,
+    pub last_attempt: u64,
 }
 
 impl PlayerHandler {
@@ -308,6 +310,8 @@ impl PlayerHandler {
             has_animated_cape: false,
             cape_type: None,
             has_loaded_textures: false,
+            provider_attempts: 0,
+            last_attempt: 0,
         }));
         INSTANCES.with(|map| map.borrow_mut().push(handler.clone()));
         handler
@@ -335,11 +339,15 @@ impl PlayerHandler {
             handler
                 .borrow_mut()
                 .set_cape(config.client_cape_type);
-        } else if !handler.borrow().has_loaded_textures {
+        } else if Self::should_try_providers(&handler.borrow()) {
+            handler.borrow_mut().last_attempt = now_millis();
             for cape_type in CapeType::all() {
                 if handler.borrow_mut().set_cape(cape_type) {
                     break;
                 }
+            }
+            if !handler.borrow().has_cape {
+                handler.borrow_mut().provider_attempts += 1;
             }
             handler.borrow_mut().has_loaded_textures = true;
         }
@@ -724,5 +732,37 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
         b
     } else {
         c
+    }
+}
+
+/// Cooldown between failed other-profile provider passes, in milliseconds;
+/// tests shorten it via `set_retry_cooldown`.
+pub const DEFAULT_PROVIDER_RETRY_MS: u64 = 30_000;
+/// Failed provider passes before the port stops retrying a profile.
+pub const MAX_PROVIDER_PASSES: u8 = 3;
+
+thread_local! {
+    static RETRY_COOLDOWN_MS: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(DEFAULT_PROVIDER_RETRY_MS) };
+}
+
+/// Test seam: override the provider retry cooldown in milliseconds.
+pub fn set_retry_cooldown(ms: u64) {
+    RETRY_COOLDOWN_MS.with(|cell| cell.set(ms));
+}
+
+impl PlayerHandler {
+    /// Retry gate for the other-profile provider pass: try when the profile
+    /// was never loaded, or re-run a failed pass once the cooldown is up, so
+    /// a transient HTTP miss at server join no longer leaves the profile
+    /// capeless forever (the upstream failure in CaelTheColher/Capes#195).
+    /// Stops after MAX_PROVIDER_PASSES failed passes.
+    fn should_try_providers(handler: &Self) -> bool {
+        if !handler.has_loaded_textures {
+            return true;
+        }
+        !handler.has_cape
+            && handler.provider_attempts < MAX_PROVIDER_PASSES
+            && now_millis().saturating_sub(handler.last_attempt) >= RETRY_COOLDOWN_MS.with(|cell| cell.get())
     }
 }

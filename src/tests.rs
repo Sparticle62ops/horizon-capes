@@ -704,3 +704,58 @@ fn crc32(data: &[u8]) -> u32 {
     }
     crc ^ 0xFFFF_FFFF
 }
+
+#[test]
+fn a_failed_provider_pass_is_retried_after_the_cooldown() {
+    Capes::reset_config();
+    Capes::set_config_io(Rc::new(MissingConfig));
+    PlayerHandler::reset_instances();
+    let http = Rc::new(RecordingHttp::default());
+    crate::handler::set_http(http.clone());
+    crate::handler::set_own_profile(profile(
+        "00000000-0000-0000-0000-000000000000",
+        "other",
+        None,
+    ));
+    let other = valid_profile();
+    // First pass: every provider misses, so the profile starts capeless.
+    let handler = PlayerHandler::on_load_texture(&other);
+    assert!(!handler.borrow().has_cape);
+    assert_eq!(handler.borrow().provider_attempts, 1);
+    // Inside the cooldown nothing is retried.
+    PlayerHandler::on_load_texture(&other);
+    assert_eq!(handler.borrow().provider_attempts, 1);
+    // Once the cooldown is up the pass runs again and finds the cape.
+    crate::handler::set_retry_cooldown(0);
+    http.capes.borrow_mut().insert(
+        "http://s.optifine.net/capes/Steve.png".to_string(),
+        cape_png(64, 32),
+    );
+    PlayerHandler::on_load_texture(&other);
+    assert!(handler.borrow().has_cape);
+    assert_eq!(handler.borrow().cape_type, Some(CapeType::Optifine));
+    crate::handler::set_retry_cooldown(crate::handler::DEFAULT_PROVIDER_RETRY_MS);
+}
+
+#[test]
+fn provider_retries_stop_after_three_failed_passes() {
+    Capes::reset_config();
+    Capes::set_config_io(Rc::new(MissingConfig));
+    PlayerHandler::reset_instances();
+    crate::handler::set_http(Rc::new(RecordingHttp::default()));
+    crate::handler::set_own_profile(profile(
+        "00000000-0000-0000-0000-000000000000",
+        "other",
+        None,
+    ));
+    crate::handler::set_retry_cooldown(0);
+    let other = valid_profile();
+    let handler = PlayerHandler::on_load_texture(&other);
+    PlayerHandler::on_load_texture(&other);
+    PlayerHandler::on_load_texture(&other);
+    assert_eq!(handler.borrow().provider_attempts, 3);
+    // A fourth miss is not retried: the profile stays treated as capeless.
+    PlayerHandler::on_load_texture(&other);
+    assert_eq!(handler.borrow().provider_attempts, 3);
+    crate::handler::set_retry_cooldown(crate::handler::DEFAULT_PROVIDER_RETRY_MS);
+}
